@@ -45,6 +45,20 @@ object AssetDigest {
         name.substringAfterLast('.', "").lowercase() in TEXT
 
     /**
+     * Whether a staged asset's BYTES are an input, as opposed to an output of
+     * another build.
+     *
+     * The compiled assemblies under `ondevice/` are not reproducible: two CI
+     * builds of the same commit produced different `BundleSurgery.dll` and
+     * `ModWeaver.dll` bytes (2026-12-01), so folding their bytes into the
+     * rebuild signature made every APK update claim "the patches are newer
+     * than the game" when nothing had changed. Their presence still counts --
+     * a dropped or renamed assembly is a real difference -- so the path is
+     * folded in and the bytes are not.
+     */
+    fun hasStableBytes(name: String): Boolean = isText(name)
+
+    /**
      * CRLF to LF, and nothing else.
      *
      * A carriage return is dropped only where it precedes a newline, so a lone

@@ -17,14 +17,21 @@ object BuildInstallation {
         fun walk(path: String) {
             val names = assets.list(path).orEmpty().sorted()
             if (names.isEmpty()) {
-                AssetDigest.update(md, assets, path)
+                // Compiled assemblies contribute their name and not their
+                // bytes: see AssetDigest.hasStableBytes -- two builds of one
+                // commit produced different DLLs, which made every update beg
+                // for a rebuild.
+                if (AssetDigest.hasStableBytes(path)) AssetDigest.update(md, assets, path)
+                else md.update(path.toByteArray())
             } else {
                 for (name in names) walk("$path/$name")
             }
         }
         walk("ondevice")
-        // Earlier markers could survive an interrupted same-APK mod rebuild.
-        return "2|" + md.digest().joinToString("") { "%02x".format(it) }.take(16)
+        // "3|": binaries are named rather than hashed. Earlier markers could
+        // survive an interrupted same-APK mod rebuild, which is what the
+        // prefix is for.
+        return "3|" + md.digest().joinToString("") { "%02x".format(it) }.take(16)
     }
 
     private fun haveOutputs(pkg: File): Boolean {

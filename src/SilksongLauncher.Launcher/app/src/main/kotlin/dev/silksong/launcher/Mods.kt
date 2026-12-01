@@ -220,8 +220,10 @@ object Mods {
                 updateAssets(assets, path)
             } else {
                 update(path.toByteArray())
-                // Normalised for the same reason as the whole-build signature.
-                AssetDigest.update(this, assets, path)
+                // Normalised for the same reason as the whole-build signature,
+                // and skipped for the same reason: the weaver assembly is an
+                // output of another build and its bytes move between builds.
+                if (AssetDigest.hasStableBytes(path)) AssetDigest.update(this, assets, path)
             }
         }
     }
