@@ -1,8 +1,14 @@
 package dev.silksong.launcher
 
 import android.content.Context
+import android.os.Build
 import dalvik.system.DexClassLoader
+import dalvik.system.InMemoryDexClassLoader
 import java.io.File
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.util.Collections
+import java.util.zip.ZipFile
 
 /**
  * Turns Unity's Java classes into dex, on the device, and makes them loadable.
@@ -227,6 +233,13 @@ object UnityDex {
             LauncherLog.log("$TAG: not injecting a jar without $UNITY_PLAYER_CLASS")
             return
         }
+        // repair() calls this a second time after rebuilding the jar, and a
+        // second merge of the same file would be pure duplication.
+        val key = "${jar.absolutePath}:${jar.length()}:${jar.lastModified()}"
+        if (key == grafted) {
+            LauncherLog.log("$TAG: the player classes are already on this process's loader")
+            return
+        }
         val appLoader = context.classLoader
         if (appLoader == null) {
             LauncherLog.log("$TAG: no class loader to add the player classes to")
@@ -240,25 +253,38 @@ object UnityDex {
             val elementsField = field(pathList.javaClass, "dexElements")
                 ?: return failed("DexPathList has no dexElements field")
 
-            val donor = DexClassLoader(
-                jar.absolutePath,
-                File(context.cacheDir, OPT_DIR).apply { mkdirs() }.absolutePath,
-                null,
-                appLoader,
-            )
-            val donorList = field(donor.javaClass, "pathList")?.get(donor)
-                ?: return failed("the donor loader has no pathList")
-            val donorElements = elementsField.get(donorList) as? Array<*>
-                ?: return failed("the donor loader produced no dex elements")
+            // Elements built FOR THIS LOADER, never borrowed from another one.
+            //
+            // This used to make a throwaway DexClassLoader over the jar, take
+            // its dex elements and append them here. That is a second class
+            // loader opening the same file, and Android 14 refuses it outright:
+            //
+            //   java.lang.InternalError: Attempt to register dex file
+            //   /data/user/0/com.jakobkhansen.silksong/files/unity-dex/classes.jar
+            //   with multiple class loaders
+            //
+            // thrown as the framework resolves GameActivity, which kills the
+            // game process before onCreate. Reported on an A54 (2026-12-01);
+            // the S23+ on Android 17 never hit it, so the hack is version
+            // dependent and had to go rather than be worked around.
+            //
+            // makePathElements is the same code the framework itself uses to
+            // turn a path into elements; asking it directly means the dex is
+            // registered once, with this loader.
+            val mine = makeElements(pathList, jar, File(context.cacheDir, OPT_DIR).apply { mkdirs() })
+            if (mine == null || mine.isEmpty())
+                return failed("DexPathList.makePathElements is not available")
+
             val current = elementsField.get(pathList) as? Array<*>
                 ?: return failed("the app loader's dexElements is not an array")
 
             val merged = java.lang.reflect.Array.newInstance(
-                current.javaClass.componentType!!, current.size + donorElements.size)
+                current.javaClass.componentType!!, current.size + mine.size)
             System.arraycopy(current, 0, merged, 0, current.size)
-            System.arraycopy(donorElements, 0, merged, current.size, donorElements.size)
+            System.arraycopy(mine, 0, merged, current.size, mine.size)
             elementsField.set(pathList, merged)
 
+            grafted = key
             LauncherLog.log("$TAG: player classes added to the app class loader")
         } catch (t: Throwable) {
             // Not recoverable here, but throwing would take the launcher UI
@@ -266,6 +292,32 @@ object UnityDex {
             // build the thing that is missing. The game fails later, loudly.
             LauncherLog.log("$TAG: could not add the player classes", t)
         }
+    }
+
+    /** What this process has grafted, as path:size:mtime. */
+    @Volatile
+    private var grafted: String? = null
+
+    /**
+     * Dex elements for [jar], built with the framework's own helper.
+     *
+     * `DexPathList.makePathElements` is private and has kept two shapes: three
+     * arguments on most releases, two once the optimized-directory argument
+     * stopped being used. Both are tried by arity rather than by version,
+     * because the version tables are wrong more often than the shapes are.
+     */
+    private fun makeElements(pathList: Any, jar: File, optDir: File): Array<*>? {
+        val maker = pathList.javaClass.declaredMethods.firstOrNull {
+            it.name == "makePathElements" && java.lang.reflect.Modifier.isStatic(it.modifiers)
+        } ?: return null
+        maker.isAccessible = true
+        val suppressed = ArrayList<IOException>()
+        val result = when (maker.parameterTypes.size) {
+            3 -> maker.invoke(null, listOf(jar), optDir, suppressed)
+            2 -> maker.invoke(null, listOf(jar), suppressed)
+            else -> return null
+        }
+        return result as? Array<*>
     }
 
     /**
@@ -393,19 +445,50 @@ object UnityDex {
      */
     private fun jarProvidesPlayerClasses(context: Context): Boolean =
         runCatching {
-            val probe = DexClassLoader(
-                outputJar(context).absolutePath,
-                File(context.cacheDir, "$OPT_DIR-probe").apply { mkdirs() }.absolutePath,
-                null,
-                // Boot parent, deliberately. The app loader may hold a stale
-                // graft from startup; parent-first delegation would inherit
-                // its failure and make a good rebuilt jar look bad.
-                null,
-            )
+            // In memory, not from the file. A DexClassLoader over the same jar
+            // is the second half of the A54 crash: Android 14 refuses to have
+            // one dex file registered with two class loaders, and this probe
+            // ran in a process that had just grafted that very file.
+            val probe = inMemoryLoader(outputJar(context))
+                ?: error("$TAG: the jar holds no dex")
+            // Boot parent, deliberately. The app loader may hold a stale graft
+            // from startup; parent-first delegation would inherit its failure
+            // and make a good rebuilt jar look bad.
             Class.forName(UNITY_PLAYER_CLASS, false, probe)
         }.onFailure {
             LauncherLog.log("$TAG: the jar does not provide $UNITY_PLAYER_CLASS", it)
         }.isSuccess
+
+    /**
+     * A throwaway loader over the jar's dex, with nothing on disk behind it.
+     *
+     * Registering a dex from memory gives it no path, so no other loader can
+     * be said to own that path and the "multiple class loaders" rule cannot
+     * fire. The parent is the boot loader, matching the old probe's intent.
+     */
+    private fun inMemoryLoader(jar: File): ClassLoader? {
+        val dex = ArrayList<ByteBuffer>()
+        ZipFile(jar).use { zip ->
+            val names = Collections.list(zip.entries())
+                .map { it.name }
+                .filter { DEX_ENTRY.matches(it) }
+                .sorted()
+            for (name in names) {
+                val bytes = zip.getInputStream(zip.getEntry(name)).use { it.readBytes() }
+                dex.add(ByteBuffer.wrap(bytes))
+            }
+        }
+        if (dex.isEmpty()) return null
+        // The array constructor is API 27+; minSdk here is 26.
+        return if (dex.size > 1 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            InMemoryDexClassLoader(dex.toTypedArray(), null)
+        } else {
+            InMemoryDexClassLoader(dex[0], null)
+        }
+    }
+
+    /** classes.dex, classes2.dex, … in the jar Unity ships. */
+    private val DEX_ENTRY = Regex("""classes\d*\.dex""")
 
     /** Walks up the hierarchy, since the field is declared on a base class. */
     private fun field(start: Class<*>, name: String): java.lang.reflect.Field? {
