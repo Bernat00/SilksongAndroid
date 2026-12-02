@@ -31,8 +31,15 @@
     <string name="settings_auto_push_subtitle">Upload changed local saves when you return from the game.</string>
     <string name="settings_restore_saves">Restore saves from backup</string>
     <string name="settings_restore_saves_subtitle">Snapshots are taken before and after every session, beside the game files — not inside the app, so an uninstall cannot take them.</string>
-    <string name="settings_perf_overlay">Show in-game perf overlay</string>
-    <string name="settings_perf_overlay_subtitle">Top-right overlay with FPS, CPU and GPU load, RAM, and battery level and drain.</string>
+    <string name="settings_perf_overlay">In-game perf overlay</string>
+    <string name="settings_perf_overlay_subtitle">Top-right overlay. Minimal shows just the FPS; detailed adds CPU and GPU load, RAM, and battery level and drain.</string>
+    <!-- Order matches SettingsStore.PerfOverlayMode. -->
+    <string-array name="settings_perf_overlay_modes">
+        <item>Off</item>
+        <item>Minimal</item>
+        <item>Detailed</item>
+    </string-array>
+
 
     <string name="settings_perf_log">Log performance to CSV</string>
     <string name="settings_perf_log_subtitle">Writes one perf_*.csv per game session under the app files folder (and powers the Last run benchmark button). Independent of the overlay.</string>
