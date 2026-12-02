@@ -844,7 +844,15 @@ class LauncherActivity : Activity() {
         }
     }
 
+    /**
+     * Set when the player has chosen to play a build whose patches are older
+     * than this APK's; see [askStale]. Reset is not needed: the choice is for
+     * this run of the launcher, and a relaunch asks again.
+     */
+    private var playAnyway = false
+
     private fun ensureBuildReady(): Boolean {
+        if (playAnyway) return true
         val ready = try {
             BuildInstallation.isReady(File(filesDir, "pkg"), buildSignature)
         } catch (e: java.io.IOException) {
@@ -852,6 +860,24 @@ class LauncherActivity : Activity() {
             false
         }
         if (ready) return true
+
+        // A complete build that simply predates these patches is not a broken
+        // one. This used to be handled by the same "needs rebuilding" dialog,
+        // whose only buttons were "Resume build" and "Not now" -- so on the
+        // A54 (2026-12-02) an installed, playable game could not be launched at
+        // all: the app offered a rebuild and nothing else.
+        val complete = try {
+            BuildInstallation.hasOutputs(File(filesDir, "pkg")) &&
+                BuildInstallation.builtSignature(File(filesDir, "pkg")) != null
+        } catch (t: Throwable) {
+            false
+        }
+        if (complete) {
+            LauncherLog.log("Launch held: the build is complete but was made with other patches")
+            askStale()
+            return false
+        }
+
         LauncherLog.log("Launch held: the game installation is incomplete or out of date")
         android.app.AlertDialog.Builder(this)
             .setTitle("The game needs rebuilding")
@@ -870,6 +896,32 @@ class LauncherActivity : Activity() {
             .setNegativeButton("Not now", null)
             .show()
         return false
+    }
+
+    /** A finished build, older patches: rebuild, or play what is there. */
+    private fun askStale() {
+        android.app.AlertDialog.Builder(this)
+            .setTitle("The patches are newer than the game")
+            .setMessage(
+                "The game on this device was built before the patches this version of the app " +
+                    "ships, so they are not in it yet.\n\n" +
+                    "Playing anyway is fine: the build is complete, it simply does not carry " +
+                    "these patches. Rebuilding redoes only what changed rather than the half " +
+                    "hour the first build took.",
+            )
+            .setPositiveButton("Rebuild") { _, _ ->
+                startActivity(
+                    Intent(this, SetupActivity::class.java)
+                        .putExtra(SetupActivity.EXTRA_REBUILD, true),
+                )
+                finish()
+            }
+            .setNegativeButton("Play anyway") { _, _ ->
+                playAnyway = true
+                continueLaunch()
+            }
+            .setCancelable(true)
+            .show()
     }
 
     /**
