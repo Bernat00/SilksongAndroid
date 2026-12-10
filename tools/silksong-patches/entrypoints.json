@@ -38,7 +38,6 @@
     { "className": "ProfilerTopMarkers", "methodName": "Bootstrap", "loadTypes": 2 },
     { "className": "TrapProbe", "methodName": "Bootstrap", "loadTypes": 2 },
     { "className": "AndroidRumble", "methodName": "Bootstrap", "loadTypes": 0 },
-    { "className": "GamepadCommandAlias", "methodName": "Bootstrap", "loadTypes": 0 },
     { "className": "TapLatch", "methodName": "Bootstrap", "loadTypes": 1 },
     { "className": "InputProbe", "methodName": "Bootstrap", "loadTypes": 0 },
     { "className": "ControllerAliases", "methodName": "Bootstrap", "loadTypes": 0 },

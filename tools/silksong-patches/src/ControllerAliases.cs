@@ -31,6 +31,16 @@
 // that reports Start and Select the usual way is left exactly as the game
 // mapped it.
 //
+// The one implementation of this, deliberately. Upstream fixed the same hole
+// at the other layer -- GamepadCommandAlias rewrites a device's ControlsByTarget
+// so Select and Start point at the pad's own middle buttons -- and when the two
+// trees were merged (2026-12-02) both arrived, which is two answers to one
+// question. This one stays because it is the one that has been on hardware: it
+// asks for nothing but AddBinding, while the device-level version needs
+// ControlsByTarget by reflection and gives up if the pad profile DEFINES a
+// Start or Select control that no physical button ever updates -- the exact
+// shape of the Xbox profile that started this.
+//
 // Checked and healed every second instead of woven into MapControllerButtons'
 // return. The game clears everything with HeroActions.Reset at the start of
 // that method and re-adds its own at once, so the worst this repair can be
